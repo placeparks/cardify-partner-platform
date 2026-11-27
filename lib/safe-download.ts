@@ -34,7 +34,7 @@ export async function safeRequest(raw: string, options: Options = {}) {
     if (!addresses.length || addresses.some(item=>!publicIPv4(item.address))) throw new ApiError(422,"image_url_unsafe","URL must resolve to public IPv4 addresses")
     if (Date.now()>=deadline) throw new ApiError(422,"image_timeout","Download timed out")
     const response = await new Promise<{bytes:Buffer;contentType:string;status:number;location?:string}>((resolve,reject)=>{
-      const req=request(url,{method:options.method||"GET",headers:options.headers,
+      const req=request(url,{method:options.method||"GET",headers:{ "User-Agent": "TCGPlaytestBot/1.0 (+https://www.tcgplaytest.com)", ...options.headers },
         lookup:((_host:any,opts:any,cb:any)=>opts?.all ? cb(null,[{address:addresses[0].address,family:4}]) : cb(null,addresses[0].address,4)) as any,
       },res=>{
         const status=res.statusCode||500
