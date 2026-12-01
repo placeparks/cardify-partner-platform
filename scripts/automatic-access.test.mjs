@@ -126,23 +126,22 @@ test('welcome delivery retries failures and marks successes using the claimed to
 })
 
 test('welcome email contains widget, API address, endpoints and key-generation link, with no secret API keys',async()=>{
-  const widget=await load('../lib/widget-access.ts')
+  const widget=await load('../lib/widget-access.ts',{'@/lib/manufacturing-contract':await load('../lib/manufacturing-contract.ts')})
   const {sendWidgetReadyEmail}=await import(await load('../lib/partnership.ts',{
     'next/headers':moduleUrl('export const cookies=()=>{};'), '@supabase/ssr':moduleUrl('export const createServerClient=()=>{};'),
-    '@/lib/supabase-admin':mockedDb,'@/lib/widget-access':widget,
+    '@/lib/supabase-admin':mockedDb,'@/lib/widget-access':widget,'./resend-mailer.mjs':new URL('../lib/resend-mailer.mjs',import.meta.url).href,
   }))
-  const env={GMAIL_SERVICE_ACCOUNT_JSON:'',GMAIL_CLIENT_ID:'dummy',GMAIL_CLIENT_SECRET:'dummy',GMAIL_REFRESH_TOKEN:'dummy',GMAIL_SENDER_EMAIL:'partners@example.com',NEXT_PUBLIC_TCGPLAYTEST_APP_URL:'https://partners.example',TCGPLAYTEST_CHECKOUT_ORIGIN:'https://checkout.example'}
+  const env={RESEND_API_KEY:'re_fixture',RESEND_FROM_EMAIL:'partners@example.com',NEXT_PUBLIC_TCGPLAYTEST_APP_URL:'https://partners.example',TCGPLAYTEST_CHECKOUT_ORIGIN:'https://checkout.example'}
   const previous=Object.fromEntries(Object.keys(env).map(key=>[key,process.env[key]])), originalFetch=globalThis.fetch
   Object.assign(process.env,env);let message=''
   globalThis.fetch=async(url,options)=>{
-    if(String(url)==='https://oauth2.googleapis.com/token')return Response.json({access_token:'dummy-token'})
-    assert.equal(String(url),'https://gmail.googleapis.com/gmail/v1/users/me/messages/send')
-    message=Buffer.from(JSON.parse(options.body).raw,'base64url').toString();return Response.json({id:'sent-message'})
+    assert.equal(String(url),'https://api.resend.com/emails')
+    message=JSON.parse(options.body).text;return Response.json({id:'sent-message'})
   }
   try {
-    const result=await sendWidgetReadyEmail({status:'approved',email:'shop@example.com',business_name:'Shop',full_name:'Owner'})
-    assert.equal(result.sent,true);assert.match(message,/partner-widget\/widget.js/);assert.match(message,/Base URL: https:\/\/partners.example/)
-    assert.match(message,/POST \/v1\/carts/);assert.match(message,/https:\/\/partners.example\/dashboard/)
-    assert.doesNotMatch(message,/tcgp_(live|test)_[a-f0-9]{64}/);assert.match(message,/Automatic account access does not verify artwork rights/)
+    const result=await sendWidgetReadyEmail({status:'approved',email:'shop@example.com',business_name:'Shop',full_name:'Owner',widget_partner_key:'public-fixture'})
+    assert.equal(result.sent,true);assert.match(message,/partner-widget\/widget.js/);assert.match(message,/https:\/\/partners.example\/docs#widget/)
+    assert.match(message,/https:\/\/partners.example\/dashboard/)
+    assert.doesNotMatch(message,/tcgp_(live|test)_[a-f0-9]{64}/);assert.match(message,/Customers certify reproduction rights at checkout/)
   } finally {globalThis.fetch=originalFetch;for(const [key,value] of Object.entries(previous)){if(value===undefined)delete process.env[key];else process.env[key]=value}}
 })
