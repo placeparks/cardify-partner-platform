@@ -125,7 +125,7 @@ test('welcome delivery retries failures and marks successes using the claimed to
   globalThis.welcomeTest={claim:null,sent:[]};await deliverWelcomeEmail();assert.equal(globalThis.welcomeTest.sent.length,0)
 })
 
-test('welcome email contains widget, API address, endpoints and key-generation link, with no secret API keys',async()=>{
+test('welcome email links to setup without exposing raw widget markup or secret API keys',async()=>{
   const widget=await load('../lib/widget-access.ts',{'@/lib/manufacturing-contract':await load('../lib/manufacturing-contract.ts')})
   const {sendWidgetReadyEmail}=await import(await load('../lib/partnership.ts',{
     'next/headers':moduleUrl('export const cookies=()=>{};'), '@supabase/ssr':moduleUrl('export const createServerClient=()=>{};'),
@@ -140,7 +140,7 @@ test('welcome email contains widget, API address, endpoints and key-generation l
   }
   try {
     const result=await sendWidgetReadyEmail({status:'approved',email:'shop@example.com',business_name:'Shop',full_name:'Owner',widget_partner_key:'public-fixture'})
-    assert.equal(result.sent,true);assert.match(message,/partner-widget\/widget.js/);assert.match(message,/https:\/\/partners.example\/docs#widget/)
+    assert.equal(result.sent,true);assert.doesNotMatch(message,/<\/?[a-z][^>]*>|data-partner-key=|widget\.js/i);assert.match(message,/https:\/\/partners.example\/docs#widget/)
     assert.match(message,/https:\/\/partners.example\/dashboard/)
     assert.doesNotMatch(message,/tcgp_(live|test)_[a-f0-9]{64}/);assert.match(message,/Customers certify reproduction rights at checkout/)
   } finally {globalThis.fetch=originalFetch;for(const [key,value] of Object.entries(previous)){if(value===undefined)delete process.env[key];else process.env[key]=value}}

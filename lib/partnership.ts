@@ -105,23 +105,21 @@ export async function sendWidgetReadyEmail(request: PartnershipRequest) {
     return { sent: false, reason: "Partner access is unavailable." }
   }
 
-  const widgetCode = request.widget_partner_key ? makeWidgetSnippet(request.widget_partner_key) : "Copy your personalized widget from the partner dashboard after accepting the terms."
   const dashboardUrl = (process.env.NEXT_PUBLIC_TCGPLAYTEST_APP_URL || process.env.NEXT_PUBLIC_CARDIFY_APP_URL || process.env.CARDIFY_APP_URL || "https://partners.tcgplaytest.com").replace(/\/$/, "")
   const subject = "Your TCGPlaytest widget and API access are ready"
   const text = `Hi ${request.full_name || request.business_name},
 
 Your application is complete. Sign in and accept the current partner terms before using the widget or API. No manual approval or Stripe Connect account is required.
 
-YOUR WIDGET
-${widgetCode}
+SET UP YOUR WIDGET
+Open your partner dashboard, accept the partner terms, and copy your personalized widget code:
+${dashboardUrl}/dashboard
 
-The public partner code identifies your account. Connect finished front/back images and quantities in your frontend; TCGPlaytest handles storage, validation and checkout. No secret API key or partner storage is required for the widget. Register each HTTPS website origin in the dashboard. Setup guide:
+The dashboard includes the code and setup instructions. Register your website there before using the widget. No secret API key is needed for the widget. Setup guide:
 ${dashboardUrl}/docs#widget
 
 OPTIONAL SERVER API
 Create test/live secret keys only if you choose the server API integration. Keep them on your server. Create a cart, poll validation, then follow the checkout URL.
-
-${dashboardUrl}/dashboard
 
 Partners must not knowingly send unlawful or infringing content, must remove and stop sending notified content, and must cooperate on complaints. Customers certify reproduction rights at checkout. We may refuse, hold or cancel orders and suspend repeat offenders.
 
