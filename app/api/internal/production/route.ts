@@ -11,9 +11,15 @@ export async function POST(request: Request) { return api(async () => {
   const current = checked(await db.from("partner_manufacturing_orders").select("status,shipment,partner:partnership_requests(api_blocked_at)").eq("id",order.id).single())
   if (!current) throw new ApiError(404,"not_found","Manufacturing order not found")
   const files = checked(await db.from("partner_artwork").select("*").eq("cart_id",order.cart_id).order("item_index")) || []
-  const hashes = files.flatMap((f:any)=>[f.actual_sha256,f.expected_sha256,f.print_sha256]).filter(Boolean)
-  const blocks = hashes.length ? checked(await db.from("partner_content_blocks").select("sha256").in("sha256",hashes)) || [] : []
-  const available = ["paid","in_production"].includes(current.status) && !(current.partner as any)?.api_blocked_at && !blocks.length
+  const hashes = [...new Set<string>(files.flatMap((f:any)=>[f.actual_sha256,f.expected_sha256,f.print_sha256]).filter(Boolean))]
+  // Bound the PostgREST URL size; large orders can exceed the HTTP request limit.
+  const hashBatchSize = 100
+  let hasBlockedContent = false
+  for (let offset = 0; offset < hashes.length; offset += hashBatchSize) {
+    const blocks = checked(await db.from("partner_content_blocks").select("sha256").in("sha256",hashes.slice(offset,offset + hashBatchSize))) || []
+    if (blocks.length) hasBlockedContent = true
+  }
+  const available = ["paid","in_production"].includes(current.status) && !(current.partner as any)?.api_blocked_at && !hasBlockedContent
   const ready = available && files.length > 0 && files.every((f:any)=>["stored","processed"].includes(f.state) && f.storage_path)
   if (body.include_urls === false) return NextResponse.json({order_id:order.id,cart_id:order.cart_id,status:current.status,shipment:current.shipment,ready,
     files:files.map((f:any)=>({id:f.id,item_index:f.item_index,side:f.side,quantity:f.quantity,state:f.state,last_error:f.last_error,next_attempt_at:f.next_attempt_at}))}, {headers:{"Cache-Control":"no-store"}})
