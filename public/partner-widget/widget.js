@@ -468,7 +468,8 @@
       try {
         var payment = new URL(event.data.url);
         var verifiedReturn = payment.origin === target.origin && payment.pathname === '/partner-checkout/return';
-        if (payment.protocol !== 'https:' || payment.username || payment.password || !(payment.hostname === 'checkout.stripe.com' || verifiedReturn)) throw new Error('Invalid payment destination');
+        var verifiedStripe = payment.origin === 'https://checkout.stripe.com' || payment.origin === 'https://pay.tcgplaytest.com';
+        if (payment.protocol !== 'https:' || payment.username || payment.password || !(verifiedStripe || verifiedReturn)) throw new Error('Invalid payment destination');
         window.location.assign(payment.href);
       } catch (_) { status.textContent = 'The payment link could not be opened. Close this checkout and resume your order.'; }
     }
