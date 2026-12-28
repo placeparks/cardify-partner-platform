@@ -1,3 +1,4 @@
+import { readTestMigration } from './read-test-migration.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
@@ -147,13 +148,13 @@ test('SQL preference migration is repeatable, audited, service-only, and preserv
       create function auth.uid() returns uuid language sql as $$ select null::uuid $$;
       create schema storage;create table storage.buckets(id text primary key,name text,public boolean,file_size_limit bigint,allowed_mime_types text[]);`)
     for(const file of ['20260716_create_partnership_platform.sql','20260716_add_stripe_connect_to_partnerships.sql','20261002_manufacturing_api.sql','20261002_manufacturing_enforcement.sql','20261003000000_customer_checkout_affiliates.sql']) {
-      await db.exec((await readFile(new URL('../supabase/migrations/'+file,import.meta.url),'utf8')).replace('create extension if not exists "pgcrypto";',''))
+      await db.exec((await readTestMigration(file)).replace('create extension if not exists "pgcrypto";',''))
     }
     const uid='00000000-0000-4000-a000-000000000001',pid='00000000-0000-4000-a000-000000000002'
     await db.query('insert into auth.users values($1)',[uid])
     await db.query(`insert into partnership_requests(id,user_id,email,business_name,website_url,status) values($1,$2,'owner@example.com','Shop','https://shop.example','approved')`,[pid,uid])
     await db.query("select partner_rotate_key($1,'live','existing-key-hash','existing-prefix')",[pid])
-    const migration=await readFile(new URL('../supabase/migrations/20261006000000_partner_checkout_affiliate.sql',import.meta.url),'utf8')
+    const migration=await readTestMigration('20261006000000_partner_checkout_affiliate.sql')
     await db.exec(migration);await db.exec(migration)
     assert.equal((await db.query('select checkout_affiliate_code from partnership_requests')).rows[0].checkout_affiliate_code,null)
     await db.query('select partner_set_checkout_affiliate($1,$2,$3)',[pid,uid,'SHOP'])

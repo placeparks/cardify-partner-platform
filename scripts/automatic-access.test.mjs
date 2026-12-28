@@ -1,3 +1,4 @@
+import { readTestMigration } from './read-test-migration.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
@@ -13,12 +14,12 @@ test('automatic signup is idempotent, auditable, preserves data, and revocation 
       create schema auth;create table auth.users(id uuid primary key);create function auth.uid() returns uuid language sql as $$select null::uuid$$;
       create schema storage;create table storage.buckets(id text primary key,name text,public boolean,file_size_limit bigint,allowed_mime_types text[]);`)
     for (const file of ['20260716_create_partnership_platform.sql','20260716_add_stripe_connect_to_partnerships.sql','20261002_manufacturing_api.sql','20261002_manufacturing_enforcement.sql','20261003000000_customer_checkout_affiliates.sql',migration]) {
-      await db.exec((await readFile(new URL(`../supabase/migrations/${file}`,import.meta.url),'utf8')).replace('create extension if not exists "pgcrypto";',''))
+      await db.exec((await readTestMigration(file)).replace('create extension if not exists "pgcrypto";',''))
     }
     const uid='00000000-0000-4000-a000-000000000011', oldUid='00000000-0000-4000-a000-000000000012'
     await db.query('insert into auth.users values($1),($2)',[uid,oldUid])
     await db.query("insert into partnership_requests(user_id,email,business_name,website_url,status,proposed_percentage,approved_percentage) values($1,'old@example.com','Old','https://old.example','declined',9,4)",[oldUid])
-    await db.exec(await readFile(new URL(`../supabase/migrations/${migration}`,import.meta.url),'utf8'))
+    await db.exec(await readTestMigration(migration))
     const register=async(user=uid)=>(await db.query("select partner_register($1,'shop@example.com','Shop Owner','Shop','https://shop.example',null) result",[user])).rows[0].result
     assert.equal((await register(oldUid)).blocked,true)
     const legacy=(await db.query('select status,proposed_percentage,approved_percentage from partnership_requests where user_id=$1',[oldUid])).rows[0]
@@ -67,7 +68,7 @@ test('upgrade activates existing submissions and legacy inserts, queues welcome 
       create schema auth;create table auth.users(id uuid primary key);create function auth.uid() returns uuid language sql as $$select null::uuid$$;
       create schema storage;create table storage.buckets(id text primary key,name text,public boolean,file_size_limit bigint,allowed_mime_types text[]);`)
     for (const file of ['20260716_create_partnership_platform.sql','20260716_add_stripe_connect_to_partnerships.sql','20261002_manufacturing_api.sql','20261002_manufacturing_enforcement.sql','20261003000000_customer_checkout_affiliates.sql',migration]) {
-      await db.exec((await readFile(new URL(`../supabase/migrations/${file}`,import.meta.url),'utf8')).replace('create extension if not exists "pgcrypto";',''))
+      await db.exec((await readTestMigration(file)).replace('create extension if not exists "pgcrypto";',''))
     }
     const users = Array.from({length:7},(_,i)=>`00000000-0000-4000-a000-${String(i+101).padStart(12,'0')}`)
     for (const uid of users) await db.query('insert into auth.users values($1)',[uid])
@@ -75,7 +76,7 @@ test('upgrade activates existing submissions and legacy inserts, queues welcome 
       await db.query(`insert into partnership_requests(user_id,email,business_name,website_url,status,proposed_percentage,approved_percentage,api_blocked_at,access_revoked_at)
         values($1,'shop@example.com','Saved shop','https://shop.example',$2,9,4,$3,$4)`,[users[index],status,blocked?new Date():null,revoked?new Date():null])
     }
-    const upgrade = await readFile(new URL(`../supabase/migrations/${activationMigration}`,import.meta.url),'utf8')
+    const upgrade = await readTestMigration(activationMigration)
     await db.exec(upgrade); await db.exec(upgrade)
     const row = async uid => (await db.query('select * from partnership_requests where user_id=$1',[uid])).rows[0]
     const active = await row(users[0])

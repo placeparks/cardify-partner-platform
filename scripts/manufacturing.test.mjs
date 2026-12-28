@@ -1,3 +1,4 @@
+import { readTestMigration } from './read-test-migration.mjs'
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { readFile } from 'node:fs/promises'
@@ -8,12 +9,21 @@ const source = await readFile(new URL('../lib/manufacturing-contract.ts',import.
 const compiled = ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022}}).outputText
 const contractURL = `data:text/javascript;base64,${Buffer.from(compiled).toString('base64')}`
 const {validateCart,TERMS_VERSION}=await import(contractURL)
-const request=()=>({items:[{image_url:'https://client.example/front.png',sha256:'a'.repeat(64),back_image_url:'https://client.example/back.png',back_sha256:'b'.repeat(64),quantity:3}],certification:{client_supplied:true,reproduction_authorized:true,manufacturing_only:true,terms_version:TERMS_VERSION}})
-test('requires every certification and client-supplied back; never accepts prices or library IDs',()=>{
-  assert.equal(validateCart(request()).card_count,3)
-  for(const key of ['client_supplied','reproduction_authorized','manufacturing_only']) {const b=request();b.certification[key]=false;assert.throws(()=>validateCart(b),/certifications/)}
-  const b=request();delete b.items[0].back_image_url;assert.throws(()=>validateCart(b),/back_image_url/)
-  assert.throws(()=>validateCart({...request(),price:1}),/Unknown field/)
+const request=()=>({items:[{image_url:'https://client.example/front.png',sha256:'a'.repeat(64),back_image_url:'https://client.example/back.png',back_sha256:'b'.repeat(64),quantity:3}]})
+const legacyCertification={client_supplied:true,reproduction_authorized:true,manufacturing_only:true,terms_version:TERMS_VERSION}
+test('rejects client certification, prices and library IDs and requires a valid back',()=>{
+  const cart=validateCart(request())
+  assert.equal(cart.card_count,3)
+  assert.equal(cart.items[0].back_image_url,request().items[0].back_image_url)
+  assert.throws(()=>validateCart({...request(),certification:legacyCertification}),/Remove certification/)
+  const b=request()
+  delete b.items[0].back_image_url
+  assert.throws(()=>validateCart(b),/back_image_url/)
+  const fallback=validateCart(b,1000,'https://client.example/default.png')
+  assert.equal(fallback.items[0].back_image_url,'https://client.example/default.png')
+  assert.ok(!fallback.items[0].back_sha256)
+  assert.throws(()=>validateCart({...request(),price:1}),/Unknown cart field/)
+  assert.throws(()=>validateCart({items:[{...request().items[0],library_id:'1'}]}),/Unknown item field/)
   assert.throws(()=>validateCart({...request(),card_stock:'thick'}),/standard/)
 })
 test('validates quantities, hashes and HTTPS URLs and reports item index',()=>{
@@ -37,7 +47,7 @@ test('PostgreSQL migrations enforce certification, test isolation, audit, blocki
     create function auth.uid() returns uuid language sql as $$ select null::uuid $$;
     create schema storage; create table storage.buckets(id text primary key,name text,public boolean,file_size_limit bigint,allowed_mime_types text[]);`)
   for(const file of ['20260716_create_partnership_platform.sql','20260716_add_stripe_connect_to_partnerships.sql','20261002_manufacturing_api.sql','20261002_manufacturing_enforcement.sql','20261003000000_customer_checkout_affiliates.sql']) {
-    const sql=(await readFile(new URL(`../supabase/migrations/${file}`,import.meta.url),'utf8')).replace('create extension if not exists "pgcrypto";','')
+    const sql=(await readTestMigration(file)).replace('create extension if not exists "pgcrypto";','')
     await db.exec(sql)
   }
   const uid='00000000-0000-4000-a000-000000000001',pid='00000000-0000-4000-a000-000000000002'
@@ -49,7 +59,7 @@ test('PostgreSQL migrations enforce certification, test isolation, audit, blocki
   const key=(await db.query('select id from partner_api_keys where revoked_at is null')).rows[0].id
   assert.equal((await db.query('select partner_rate_limit($1,1) allowed',[key])).rows[0].allowed,true)
   assert.equal((await db.query('select partner_rate_limit($1,1) allowed',[key])).rows[0].allowed,false)
-  const cart={id:'cart_test',partner_id:pid,api_key_id:key,mode:'test',status:'open',external_ref:'external',card_count:3,card_stock:'standard',affiliate_code:null,return_url:null,certification:request().certification,certification_text:{...request().certification},submitted_by:uid,idempotency_key:'retry-1',request_hash:'same',checkout_token_hash:'tokenhash',checkout_url:'https://test.example/checkout/token',order_id:null,created_at:new Date().toISOString(),expires_at:new Date(Date.now()+86400000).toISOString()}
+  const cart={id:'cart_test',partner_id:pid,api_key_id:key,mode:'test',status:'open',external_ref:'external',card_count:3,card_stock:'standard',affiliate_code:null,return_url:null,certification:legacyCertification,certification_text:{...legacyCertification},submitted_by:uid,idempotency_key:'retry-1',request_hash:'same',checkout_token_hash:'tokenhash',checkout_url:'https://test.example/checkout/token',order_id:null,created_at:new Date().toISOString(),expires_at:new Date(Date.now()+86400000).toISOString()}
   const files=[{item_index:0,side:'front',quantity:3,source_url:'https://client.example/front.png?secret=hidden',source_origin:'https://client.example',expected_sha256:'a'.repeat(64)},{item_index:0,side:'back',quantity:3,source_url:'https://client.example/back.png',source_origin:'https://client.example',expected_sha256:'b'.repeat(64)}]
   const create=async(c=cart)=> (await db.query('select partner_create_cart($1::jsonb,$2::jsonb) result',[JSON.stringify(c),JSON.stringify(files)])).rows[0].result
   const created = await create();assert.equal(created.id,'cart_test');assert.equal(created.affiliate_code,null);assert.equal((await create()).id,'cart_test')

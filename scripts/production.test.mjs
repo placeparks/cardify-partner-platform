@@ -11,10 +11,9 @@ export const internalAuth=request=>{if(request.headers.get('authorization')!=='B
 export const json=request=>request.json();
 export const api=async work=>{try{return await work();}catch(error){return Response.json({error:{code:error.code,message:error.message}},{status:error.status||500});}};`)
 const db=moduleUrl('export const supabaseAdmin={from:(...args)=>globalThis.productionFixture.from(...args),storage:{from:(...args)=>globalThis.productionFixture.storage(...args)}};')
-const ingest=moduleUrl('export async function ingestArtwork(id){globalThis.productionFixture.ingestions.push(id);if(globalThis.productionFixture.blockDuringIngestion)globalThis.productionFixture.order.status="blocked";}')
 const raw=await readFile(new URL('../app/api/internal/production/route.ts',import.meta.url),'utf8')
 let js=ts.transpileModule(raw,{compilerOptions:{module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022}}).outputText
-for(const [name,url] of Object.entries({'next/server':moduleUrl('export const NextResponse={json:Response.json.bind(Response)};'),'@/lib/partner-api':api,'@/lib/manufacturing-contract':contract,'@/lib/supabase-admin':db,'@/lib/ingest-artwork':ingest}))js=js.replaceAll(name,url)
+for(const [name,url] of Object.entries({'next/server':moduleUrl('export const NextResponse={json:Response.json.bind(Response)};'),'@/lib/partner-api':api,'@/lib/manufacturing-contract':contract,'@/lib/supabase-admin':db}))js=js.replaceAll(name,url)
 const {POST}=await import(moduleUrl(js))
 
 function fixture(options={}) {
@@ -22,10 +21,10 @@ function fixture(options={}) {
     order:{id:'order1',cart_id:'cart1',partner_id:'partner1',status:'paid',partner:{api_blocked_at:null},...options.order},
     files:[{id:'front',cart_id:'cart1',item_index:0,side:'front',quantity:3,state:'stored',storage_path:'cart1/front',expected_sha256:'a',actual_sha256:'a'},
       {id:'back',cart_id:'cart1',item_index:0,side:'back',quantity:3,state:'stored',storage_path:'cart1/back',expected_sha256:'b',actual_sha256:'b'}],
-    signed:[],audit:[],ingestions:[],blocks:[],...options,
+    signed:[],audit:[],blocks:[],...options,
     from(table) {
       const result=()=>({data:table==='partner_manufacturing_orders'?state.order:table==='partner_artwork'?state.files:table==='partner_content_blocks'?state.blocks:null});
-      const query={select(){return query;},eq(){return query;},order(){return query;},in(){return query;},single:async()=>result(),maybeSingle:async()=>result(),then(resolve,reject){return Promise.resolve(result()).then(resolve,reject);},insert:async event=>{state.audit.push(event);return {data:null};}};
+      const query={select(){return query;},eq(){return query;},order(){return query;},in(){return query;},single:async()=>table==="partner_manufacturing_orders" && state.blockOnRecheck ? {data:{...state.order,status:"blocked"}} : result(),maybeSingle:async()=>result(),then(resolve,reject){return Promise.resolve(result()).then(resolve,reject);},insert:async event=>{state.audit.push(event);return {data:null};}};
       return query;
     },
     storage(bucket) {assert.equal(bucket,'partner-artwork');return {createSignedUrl:async(path,ttl)=>{state.signed.push({path,ttl});return {data:{signedUrl:`https://private.example/${path}`}};}}},
@@ -42,7 +41,7 @@ test('production requires internal authentication before accessing storage',asyn
 })
 test('metadata-only preparation does not reveal storage paths or sign URLs',async()=>{
   const state=fixture();const result=await request({prepare:true,include_urls:false});
-  assert.equal(result.status,200);assert.equal(result.body.ready,true);assert.deepEqual(state.ingestions,['cart1']);
+  assert.equal(result.status,200);assert.equal(result.body.ready,true);assert.equal(state.audit.length,0);
   assert.equal(state.signed.length,0);assert.ok(!JSON.stringify(result.body).includes('storage_path'));
   assert.equal(result.body.files[0].quantity,3);
 })
@@ -64,7 +63,8 @@ test('missing, blocked, cancelled, shipped and incomplete artwork cannot be down
   state=fixture();state.files[1].state='pending';assert.equal((await request({})).status,409);assert.equal(state.signed.length,0);
   state=fixture({order:null});assert.equal((await request({})).status,404);
 })
-test('a hold applied during ingestion is rechecked before offering files',async()=>{
-  const state=fixture({blockDuringIngestion:true});const result=await request({prepare:true,include_urls:false});
-  assert.equal(result.body.ready,false);assert.equal(result.body.status,'blocked');assert.equal(state.signed.length,0);
+test('a hold applied after the first order read is rechecked before offering files',async()=>{
+  const state=fixture({blockOnRecheck:true});const result=await request({prepare:true,include_urls:false});
+  assert.equal(result.body.ready,false);assert.equal(result.body.status,'blocked');
+  assert.equal((await request({file_id:'front'})).status,409);assert.equal(state.signed.length,0);
 })

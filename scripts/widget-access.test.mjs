@@ -14,31 +14,50 @@ async function load(path, replacements = {}) {
 }
 const features = await load('../lib/partner-features.ts')
 const next = moduleUrl('export const NextResponse={json:Response.json.bind(Response)};')
-const noStripe = moduleUrl('export const stripeRequest=()=>{throw new Error("Stripe must not be called")};export const cardifyAppOrigin=()=>"";export const isStripeAccountReady=()=>false;')
 const partnership = moduleUrl('export const getSignedInUser=async()=>({user:globalThis.applicationTest.user});export const sendWidgetReadyEmail=()=>{throw new Error("No onboarding emails")};')
 const db = moduleUrl('export const supabaseAdmin={from:(...args)=>globalThis.applicationTest.from(...args),rpc:(...args)=>globalThis.applicationTest.rpc(...args)};')
 const welcome = moduleUrl('export const deliverWelcomeEmail=async(id)=>{globalThis.applicationTest.emailCalls.push(id);return {sent:false,queued:true}};')
-const replacements = { 'next/server': next, '@/lib/partnership': partnership, '@/lib/supabase-admin': db, '@/lib/stripe-connect': noStripe, '@/lib/partner-features': features, '@/lib/partner-welcome': welcome }
+const replacements = { 'next/server': next, '@/lib/partnership': partnership, '@/lib/supabase-admin': db, '@/lib/partner-features': features, '@/lib/partner-welcome': welcome }
+process.env.PARTNER_CONNECT_ENABLED = 'false'
+const contract = await load('../lib/manufacturing-contract.ts')
+const { TERMS_VERSION } = await import(contract)
+const approved = { status:'approved', terms_version:TERMS_VERSION, terms_accepted_at:'2026-10-05', widget_partner_key:'public-widget-key' }
+replacements['@/lib/manufacturing-contract'] = contract
+replacements['@/lib/partner-api'] = moduleUrl(`
+  export const api=async work=>{try{return await work()}catch(e){if(!e.status)throw e;return Response.json({error:e.code},{status:e.status})}}
+  export const partnerSession=async()=>({partner:${JSON.stringify(approved)}})
+  export const checked=()=>{throw Error('Unexpected query')}, json=req=>req.json(), digest=()=>{throw Error('Unexpected digest')}
+`)
+replacements['@/lib/prepaid-contract'] = moduleUrl("export const prepaidMode=()=>{throw Error('Unexpected Stripe call')}")
+replacements['@/lib/connect-contract'] = await load('../lib/connect-contract.ts',replacements)
+replacements['@/lib/connect'] = await load('../lib/connect.ts',replacements)
+replacements['@/app/api/partnership/connect/route'] = await load('../app/api/partnership/connect/route.ts',replacements)
 const { POST: onboard } = await import(await load('../app/api/stripe/connect/onboard/route.ts', replacements))
 const { GET: connectStatus } = await import(await load('../app/api/stripe/connect/status/route.ts', replacements))
 const { POST: apply } = await import(await load('../app/api/partnership/apply/route.ts', replacements))
 const { POST: retryWelcome } = await import(await load('../app/api/partnership/welcome/route.ts', replacements))
-const { partnerWidgetCode } = await import(await load('../lib/widget-access.ts'))
+const { partnerWidgetCode } = await import(await load('../lib/widget-access.ts', replacements))
 
-test('approved partners receive a widget without saved Stripe details or a widget key; other statuses and holds are denied', () => {
-  const code = partnerWidgetCode({ status: 'approved' }, 'https://partners.example', 'https://checkout.example')
-  assert.match(code, /https:\/\/partners.example\/partner-widget\/widget.js/)
-  assert.match(code, /data-cart-endpoint="\/api\/tcgplaytest\/cart"/)
-  assert.match(code, /data-checkout-origin="https:\/\/checkout.example"/)
-  assert.doesNotMatch(code, /partner-share|stripe|tcgp_live_|partner-key/i)
-  for (const partner of [{ status: 'pending' }, { status: 'declined' }, { status: 'approved', api_blocked_at: '2026-10-02' }]) {
-    assert.equal(partnerWidgetCode(partner, 'https://partners.example', 'https://checkout.example'), null)
-  }
+test('only active approved partners with current terms get their public widget key', () => {
+  const codeFor = overrides => partnerWidgetCode({ ...approved, ...overrides }, 'https://partners.example', 'https://checkout.example')
+  const code = codeFor({})
+  assert.ok(code.includes('https://partners.example/partner-widget/widget.js'))
+  assert.ok(code.includes('data-partner-key="public-widget-key"'))
+  assert.ok(code.includes('data-mode="live"'))
+  assert.ok(code.includes('data-checkout-origin="https://checkout.example"'))
+  assert.doesNotMatch(code, /partner-share|stripe|tcgp_live_|tcgp_test_/i)
+  for (const changes of [{status:'pending'}, {status:'declined'}, {api_blocked_at:'now'}, {access_revoked_at:'now'},
+    {widget_partner_key:null}, {terms_version:'outdated'}, {terms_accepted_at:null}]) assert.equal(codeFor(changes), null)
 })
 
-test('Connect endpoints stay disabled without contacting Stripe or sending onboarding emails', async () => {
-  assert.equal((await onboard(new Request('https://partners.example/api/stripe/connect/onboard', { method: 'POST' }))).status, 403)
-  assert.deepEqual(await (await connectStatus()).json(), { payoutsEnabled: false, required: false })
+test('Connect checks origin and stays disabled without contacting Stripe', async () => {
+  const post = headers => onboard(new Request('https://partners.example/api/stripe/connect/onboard',{method:'POST',headers}))
+  assert.equal((await post({})).status,403)
+  assert.equal((await post({origin:'https://other.example'})).status,403)
+  const response = await post({origin:'https://partners.example'})
+  assert.equal(response.status,503)
+  assert.equal((await response.json()).error,'connect_disabled')
+  assert.deepEqual(await (await connectStatus()).json(),{enabled:false})
 })
 
 test('signup uses verified identity, grants immediate access and queues a welcome without accepting client approval fields', async () => {
@@ -90,7 +109,7 @@ function browser({ response = { checkout_url: `https://checkout.example/partner-
   const calls = [], navigations = []
   const context = {
     URL, AbortController, setTimeout, clearTimeout,
-    document: { currentScript: { src: 'https://partners.example/partner-widget/widget.js', dataset: { autoButton: 'false', checkoutOrigin: 'https://checkout.example' } }, querySelector: () => null },
+    document: { currentScript: { src: 'https://partners.example/partner-widget/widget.js', dataset: { checkoutDisplay:'redirect', autoButton: 'false', checkoutOrigin: 'https://checkout.example' } }, querySelector: () => null },
     window: { location: { origin: 'https://shop.example', assign: url => navigations.push(url) } },
     fetch: async (url, options) => { calls.push({ url, options }); return { ok, json: async () => response } },
   }

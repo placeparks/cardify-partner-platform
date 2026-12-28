@@ -8,6 +8,7 @@ const contract = moduleUrl(`export class ApiError extends Error { constructor(st
 const partnership = moduleUrl(`
 export const makePartnerKey=()=> 'generated-widget-key';
 export async function isPartnershipAdmin(id,email){globalThis.partnershipFixture.adminChecks.push({id,email});return !globalThis.partnershipFixture.denied;}
+export async function sendRejectionEmail(row,reason){globalThis.partnershipFixture.rejections.push({id:row.id,reason});return {sent:true}}
 export async function sendDecisionEmail(row){globalThis.partnershipFixture.emails.push(row);if(globalThis.partnershipFixture.emailFailure)throw new Error('service unavailable');return {sent:true};}`)
 const db = moduleUrl('export const supabaseAdmin={from:(...args)=>globalThis.partnershipFixture.from(...args),rpc:(...args)=>globalThis.partnershipFixture.rpc(...args)};')
 async function load(path, replacements) {
@@ -25,6 +26,7 @@ export const json=request=>request.json();
 export const api=async work=>{try{return await work();}catch(error){return Response.json({error:{message:error.message}},{status:error.status||500});}};`)
 const routeUrl = await load('../app/api/internal/partnerships/route.ts', {
   'next/server': moduleUrl('export const NextResponse={json:Response.json.bind(Response)};'),
+  '@/lib/partner-analytics': moduleUrl('export async function partnerAnalytics(){throw Error("Unexpected analytics request")}'),
   '@/lib/partner-api': api, '@/lib/partnership-review': reviewUrl, '@/lib/partnership': partnership, '@/lib/manufacturing-contract': contract,
 })
 const { POST } = await import(routeUrl)
@@ -33,10 +35,10 @@ const id = '11111111-1111-4111-a111-111111111111', revision = '2026-10-02T10:00:
 function fixture(options = {}) {
   const state = {
     row: { id, email: 'applicant@example.com', business_name: 'Example Cards', status: 'pending', proposed_percentage: 5, approved_percentage: null, api_blocked_at: null, widget_partner_key: null, updated_at: revision, ...options.row },
-    updates: [], emails: [], reads: [], ranges: [], adminChecks: [], rpcCalls: [], filterCalls: [], ...options,
+    updates: [], emails: [], rejections: [], reads: [], ranges: [], adminChecks: [], rpcCalls: [], filterCalls: [], ...options,
     async rpc(name, params) {
       state.rpcCalls.push({name,params})
-      return {data:state.conflict ? {conflict:true} : {partner:{...state.row,api_blocked_at:revision,access_revoked_at:revision,access_revoked_by:params.p_actor}}}
+      return {data:state.conflict ? {conflict:true} : {already_revoked:state.revoked,partner:{...state.row,api_blocked_at:revision,access_revoked_at:revision,access_revoked_by:params.p_actor}}}
     },
     from(table) {
       assert.equal(table, 'partnership_requests')
@@ -149,7 +151,12 @@ test('revocation requires both admin checks, a reason and current revision and r
   assert.equal(result.status,200);assert.equal(result.body.revoked,true);assert.equal(result.body.request.access_revoked_by,'admin@example.com')
   assert.deepEqual(f.rpcCalls[0],{name:'partner_revoke_access',params:{p_partner:id,p_revision:revision,p_reason:'Suspicious content',p_actor:'admin@example.com'}})
   assert.equal(f.emails.length,0)
+  assert.deepEqual(f.rejections,[{id,reason:'Suspicious content'}])
+  f=fixture({revoked:true})
+  assert.equal((await request({action:'revoke',id,reason:'Suspicious content',expectedUpdatedAt:revision})).body.email.skipped,true)
+  assert.deepEqual(f.rejections,[])
   f=fixture({conflict:true});assert.equal((await request({action:'revoke',id,reason:'Suspicious content',expectedUpdatedAt:revision})).status,409)
+  assert.deepEqual(f.rejections,[])
 })
 
 test('approved listings exclude enforcement holds and revoked listings include them',async()=>{
