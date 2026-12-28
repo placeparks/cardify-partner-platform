@@ -8,7 +8,7 @@ export const UPLOAD_SOURCE_SECONDS = 8 * 24 * 60 * 60
 const bucketName = "partner-artwork"
 const prefix = "partner-uploads"
 type Grant = { path: string; partner: string; key: string; mode: string; origin: string; expires: number }
-type Owner = { id: string; partner_id: string; mode: string }
+type Owner = { id: string; partner_id: string; mode: string; mcp_partner_id?: string | null }
 
 function sign(body: string) {
   const key = process.env.PARTNER_INTERNAL_SECRET || ""
@@ -31,7 +31,8 @@ export function assertUploadOwner(url: string, owner: Owner) {
   const value = new URL(url)
   if (value.pathname !== "/v1/uploads/source") return
   const grant = readUploadGrant(value.searchParams.get("token"))
-  if (grant.origin !== value.origin || grant.partner !== owner.partner_id || grant.mode !== owner.mode) throw new ApiError(403, "invalid_upload", "Upload belongs to another partner or key mode")
+  if (grant.origin !== value.origin || grant.partner !== owner.partner_id || grant.mode !== owner.mode
+    || (owner.mcp_partner_id != null && grant.key !== owner.id)) throw new ApiError(403, "invalid_upload", "Upload belongs to another partner or key mode")
 }
 
 export async function createUpload(owner: Owner, input: any, origin: string) {

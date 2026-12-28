@@ -17,7 +17,7 @@ export async function checkoutPreview(db: any, body: any, now = Date.now()) {
     throw new ApiError(400, "invalid_request", "Valid preview token and page required")
   }
   const cart = checked(await db.from("partner_carts")
-    .select("id,mode,status,settlement,customer_payment_only,idempotency_key,connect_account_id,expires_at,card_count,artwork_warnings,partner:partnership_requests(status,api_blocked_at)")
+    .select("id,mode,status,settlement,customer_payment_only,pricing_channel,connect_account_id,expires_at,card_count,artwork_warnings,partner:partnership_requests(status,api_blocked_at)")
     .eq("checkout_token_hash", createHash("sha256").update(body.token).digest("hex")).maybeSingle())
   if (!cart || !/^cart_[a-f0-9]{64}$/.test(cart.id) || cart.mode !== "live"
     || cart.status !== "open" || cart.settlement === "prepaid"

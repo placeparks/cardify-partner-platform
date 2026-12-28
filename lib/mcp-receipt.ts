@@ -2,11 +2,33 @@ import { MCP_MAX_CARDS } from "../utils/mcpPricing"
 import { createHash } from "node:crypto"
 import { ApiError } from "./manufacturing-contract"
 
-// Existing MCP preparations already carry this namespaced, server-generated key.
-// Ordinary API/widget carts, including other customer-payment-only carts, keep
-// their registered store return URL.
+// Only the private API key record can authorize MCP. No request field or key
+// prefix is evidence of membership. Missing grant data fails closed.
+export function isMcpKey(key: any): boolean {
+  return key?.mode === 'live' && !key.revoked_at && !!key.id && !!key.partner_id
+    && key.mcp_partner_id === key.partner_id && key.partner?.id === key.partner_id
+}
+
+export function requireMcpOperation(key: any, operation?: 'prepare' | 'status' | 'upload') {
+  if (key.mcp_partner_id == null) return
+  if (!isMcpKey(key) || !operation || !['prepare', 'status', 'upload'].includes(operation)) {
+    throw new ApiError(403, 'scope_denied', 'Credential not authorized for this operation.')
+  }
+}
+
+export function pricingChannelForRequest(key: any, body: any): 'partner' | 'mcp' {
+  requireMcpOperation(key, 'prepare')
+  if (!isMcpKey(key)) return 'partner'
+  if (body?.customer_payment_only !== true || body?.settlement !== 'hosted') {
+    throw new ApiError(403, 'scope_denied', 'This integration only prepares customer-paid checkout.')
+  }
+  return 'mcp'
+}
+
+// Stored by Postgres at creation. The channel survives key rotation.
+
 export function isMcpCart(cart: any) {
-  return cart?.customer_payment_only === true && /^mcp:[a-f0-9]{64}$/.test(cart.idempotency_key || "")
+  return cart?.pricing_channel === 'mcp' && cart.customer_payment_only === true
     && cart.mode === "live" && cart.settlement === "hosted" && !cart.connect_account_id
 }
 
@@ -35,7 +57,7 @@ const checked = (result: any): any => {
 export async function checkoutReceipt(db: any, body: any, now = Date.now()) {
   if (!/^[a-f0-9]{64}$/.test(body?.token || "")) throw unavailable()
   const cart = checked(await db.from("partner_carts")
-    .select("id,partner_id,mode,status,settlement,connect_account_id,customer_payment_only,idempotency_key,expires_at,card_count,order_id,partner:partnership_requests(status,api_blocked_at)")
+    .select("id,partner_id,mode,status,settlement,connect_account_id,customer_payment_only,pricing_channel,expires_at,card_count,order_id,partner:partnership_requests(status,api_blocked_at)")
     .eq("checkout_token_hash", createHash("sha256").update(body.token).digest("hex")).maybeSingle())
   if (!cart || !isMcpCart(cart) || !/^cart_[a-f0-9]{64}$/.test(cart.id)
     || !["validating", "open", "converted", "cancelled"].includes(cart.status)

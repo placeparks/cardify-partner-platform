@@ -1,4 +1,4 @@
-import { cartCardLimit } from "@/lib/mcp-receipt"
+import { cartCardLimit, isMcpCart, pricingChannelForRequest } from "@/lib/mcp-receipt"
 import { NextResponse } from "next/server"
 import { supabaseAdmin as db } from "@/lib/supabase-admin"
 import { api, authenticate, checked, digest, json, publicCart, secret } from "@/lib/partner-api"
@@ -11,13 +11,14 @@ import { readyConnect, connectMode } from '@/lib/connect'
 export const runtime = "nodejs"
 export const maxDuration = 300
 export async function POST(request: Request) { return api(async () => {
-  const key = await authenticate(request)
+  const key = await authenticate(request, { operation: 'prepare' })
   if (key.mode === "live" && (process.env.PARTNER_LIVE_ENABLED !== "true" || !(Number(process.env.PARTNER_MIN_IMAGE_WIDTH)>0) || !(Number(process.env.PARTNER_MIN_IMAGE_HEIGHT)>0))) throw new ApiError(503,"live_not_enabled","Live handoff awaits production configuration")
   const idempotency = request.headers.get("idempotency-key")
   if (!idempotency || !/^[\x21-\x7e]{1,200}$/.test(idempotency)) throw new ApiError(400, "invalid_request", "Idempotency-Key is required (1–200 printable characters)")
   const raw = await json(request)
+  const pricingChannel = pricingChannelForRequest(key, raw)
   const limit = cartCardLimit({ customer_payment_only: raw?.customer_payment_only,
-    mode: key.mode, idempotency_key: idempotency, settlement: raw?.settlement ?? 'hosted' },
+    mode: key.mode, pricing_channel: pricingChannel, settlement: raw?.settlement ?? 'hosted' },
     Number(process.env.PARTNER_MAX_CARDS || 1000))
   const body = validateCart(raw, limit, new URL(DEFAULT_CARD_BACK_PATH, request.url).href)
   if (body.settlement === 'prepaid') {
@@ -28,7 +29,14 @@ export async function POST(request: Request) { return api(async () => {
   const returnUrl = partnerReturnUrl(body.return_url, key.partner.website_url)
   const requestHash = digest(JSON.stringify(body))
   const existing = checked(await db.from("partner_carts").select("*").eq("partner_id", key.partner_id).eq("mode", key.mode).eq("idempotency_key", idempotency).maybeSingle())
+  const verifyChannel = (stored: any) => {
+    if (stored.pricing_channel !== pricingChannel || isMcpCart(stored) !== (pricingChannel === 'mcp')
+      || (pricingChannel === 'mcp' && stored.api_key_id !== key.id)) {
+      throw new ApiError(409, 'idempotency_conflict', 'Cart belongs to a different integration.')
+    }
+  }
   if (existing) {
+    verifyChannel(existing)
     // Older URL-flow requests normalized an omitted certification to null.
     const legacyRequestHash = digest(JSON.stringify({ ...body, certification: null }))
     if (existing.request_hash !== requestHash && existing.request_hash !== legacyRequestHash) throw new ApiError(409, "idempotency_conflict", "That key was used with different manufacturing instructions")
@@ -71,6 +79,7 @@ export async function POST(request: Request) { return api(async () => {
   if (result.blocked) throw new ApiError(403, "content_blocked", "A submitted file is blocked")
   // Return 202 immediately, then run the leased queue worker after the response.
   // Comparing IDs also prevents concurrent idempotent POSTs starting extra runs.
+  verifyChannel(result)
   scheduleCartValidation(result, id)
   return NextResponse.json(publicCart(result), { status: result.status === "validating" ? 202 : 200, headers: { "Cache-Control": "no-store", "Retry-After": "3" } })
 }) }

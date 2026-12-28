@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import ts from 'typescript'
+import { receiptModule } from './mcp-test-module.mjs'
 
 const moduleUrl = js => `data:text/javascript;base64,${Buffer.from(js).toString('base64')}`
 async function compile(file, replace = {}) {
@@ -12,7 +13,7 @@ async function compile(file, replace = {}) {
 process.env.PARTNER_INTERNAL_SECRET = 'test-only-signing-secret-'.repeat(3)
 const contractUrl = await compile('lib/manufacturing-contract.ts')
 const contract = await import(contractUrl)
-const owner = { id: 'key-1', partner_id: 'partner-1', mode: 'test' }
+const owner = { id: 'key-1', partner_id: 'partner-1', mode: 'test', mcp_partner_id: null }
 const partner = { status: 'approved', terms_version: contract.TERMS_VERSION, terms_accepted_at: new Date().toISOString() }
 const state = { key: { ...owner, partner }, files: new Set(), removed: [], bucket: { public: false, file_size_limit: 20971520, allowed_mime_types: ['image/png', 'image/jpeg'] }, rateAllowed: true }
 const ok = data => ({ data, error: null })
@@ -34,7 +35,7 @@ globalThis.__uploadDb = {
 const dbUrl = moduleUrl('export const supabaseAdmin = globalThis.__uploadDb')
 const nextUrl = moduleUrl('export const NextResponse = { json: (...args) => Response.json(...args) }')
 const sessionUrl = moduleUrl('export const getSignedInUser = () => {}; export const isPartnershipAdmin = () => {}')
-const apiUrl = await compile('lib/partner-api.ts', { '@/lib/manufacturing-contract': contractUrl, '@/lib/supabase-admin': dbUrl, '@/lib/partnership': sessionUrl, 'next/server': nextUrl })
+const apiUrl = await compile('lib/partner-api.ts', { '@/lib/manufacturing-contract': contractUrl, '@/lib/supabase-admin': dbUrl, '@/lib/partnership': sessionUrl, 'next/server': nextUrl, '@/lib/mcp-receipt':receiptModule(contractUrl) })
 const uploadUrl = await compile('lib/partner-uploads.ts', { '@/lib/manufacturing-contract': contractUrl, '@/lib/partner-api': apiUrl, '@/lib/supabase-admin': dbUrl })
 const { createUpload, readUploadGrant, assertUploadOwner, uploadSource, cleanupUploads } = await import(uploadUrl)
 const { POST } = await import(await compile('app/v1/uploads/route.ts', { '@/lib/partner-api': apiUrl, '@/lib/partner-uploads': uploadUrl }))
@@ -53,6 +54,7 @@ test('signed upload is restricted, private, typed, expiring and bound to partner
   assert.match(grant.path, /^partner-uploads\//)
   assert.equal(grant.partner, owner.partner_id)
   assertUploadOwner(result.image_url, owner)
+  assert.throws(() => assertUploadOwner(result.image_url, { ...owner, id: 'another', mcp_partner_id: owner.partner_id }), /another partner/)
   assert.throws(() => assertUploadOwner(result.image_url, { ...owner, partner_id: 'other' }), /another partner/)
   assert.throws(() => assertUploadOwner(result.image_url, { ...owner, mode: 'live' }), /another partner/)
   assert.throws(() => readUploadGrant(token.slice(0, -1) + (token.endsWith('0') ? '1' : '0')), /Invalid upload/)
@@ -121,7 +123,11 @@ test('cleanup deletes only expired staging objects, never cart artwork', async (
 })
 
 test('machine-readable documentation includes direct uploads without changing cart fields', async () => {
-  const doc = await import(await compile('lib/api-documentation.ts', { './manufacturing-contract': contractUrl }))
+  const doc = await import(await compile('lib/api-documentation.ts', {
+    './manufacturing-contract': contractUrl,
+    './mcp-documentation': await compile('lib/mcp-documentation.ts'),
+    './prepaid-documentation': await compile('lib/prepaid-documentation.ts'),
+  }))
   const schema = doc.buildOpenApi()
   assert.equal(schema.paths['/v1/uploads'].post.responses['201'].content['application/json'].schema.$ref, '#/components/schemas/UploadGrant')
   assert.deepEqual(schema.paths['/v1/uploads/source'].get.security, [])

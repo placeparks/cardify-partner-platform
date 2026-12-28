@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import ts from 'typescript'
+import { receiptModule } from './mcp-test-module.mjs'
 
 const moduleUrl = source => `data:text/javascript;base64,${Buffer.from(source).toString('base64')}`
 async function load(path, replacements = {}) {
@@ -25,6 +26,7 @@ const dbUrl = moduleUrl(`export const supabaseAdmin={from:table=>{
 const { POST } = await import(await load('../app/api/internal/order-return/route.ts', {
   'next/server': moduleUrl('export const NextResponse={json:Response.json.bind(Response)};'),
   '@/lib/partner-api': apiUrl, '@/lib/manufacturing-contract': contractUrl, '@/lib/supabase-admin': dbUrl,
+  '@/lib/mcp-receipt':receiptModule(contractUrl),
 }))
 function fixture(cart = {}) {
   globalThis.returnFixture = { reads: 0, cart: { id: 'cart1', order_id: 'order1', mode: 'live', return_url: null, partner: { website_url: 'https://shop.example/' }, ...cart } }

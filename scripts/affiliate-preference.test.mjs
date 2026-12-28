@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import ts from 'typescript'
+import { receiptModule } from './mcp-test-module.mjs'
 import { PGlite } from '@electric-sql/pglite'
 
 const url = source => `data:text/javascript;base64,${Buffer.from(source).toString('base64')}`
@@ -25,11 +26,13 @@ const db = url(`export const supabaseAdmin={
     const f=globalThis.partnerAffiliateFixture;f.rpcs.push({name,args});
     if(name==='partner_rate_limit')return {data:true};
     if(name==='partner_set_checkout_affiliate'){f.partner.checkout_affiliate_code=args.p_code;return {error:f.saveError}};
-    if(name==='partner_create_cart'){f.cart=args.p_cart;return {data:f.cart}};
+    if(name==='partner_create_cart'){f.cart={...args.p_cart,pricing_channel:f.key.mcp_partner_id?'mcp':'partner'};return {data:f.cart}};
     return {data:null,error:null};
   }
 };`)
+const receipt = receiptModule(contract)
 const api = await load('../lib/partner-api.ts', {
+  '@/lib/mcp-receipt':receipt,
   'next/server':next,'@/lib/supabase-admin':db,'@/lib/manufacturing-contract':contract,
   '@/lib/partnership':url('export const getSignedInUser=async()=>({user:globalThis.partnerAffiliateFixture.user});export const isPartnershipAdmin=async()=>false;'),
 })
@@ -37,13 +40,21 @@ const affiliate = await load('../lib/partner-affiliate.ts', {'@/lib/supabase-adm
 const replacements={'next/server':next,'@/lib/partner-api':api,'@/lib/supabase-admin':db,'@/lib/manufacturing-contract':contract,'@/lib/partner-affiliate':affiliate}
 const preferences = await import(await load('../app/api/partnership/affiliate/route.ts',replacements))
 const keys = await import(await load('../app/api/partnership/keys/route.ts',replacements))
-const carts = await import(await load('../app/v1/carts/route.ts',replacements))
+const carts = await import(await load('../app/v1/carts/route.ts',{
+  ...replacements, '@/lib/mcp-receipt':receipt,
+  '@/lib/partner-uploads':url('export function assertUploadOwner(){}'),
+  '@/lib/validation-dispatch':url('export function scheduleCartValidation(){}'),
+  '@/lib/connect':url('export function connectMode(){throw Error()} export function readyConnect(){throw Error()}'),
+  '@/lib/prepaid-contract':url('export function prepaidKey(){throw Error()} export function prepaidName(){throw Error()}'),
+}))
+const statusRoute = await import(await load('../app/v1/carts/[id]/route.ts',replacements))
 function fixture(t) {
   const f=globalThis.partnerAffiliateFixture={
     user:{id:'owner',email:'owner@example.com'},partner:{id:'partner',user_id:'owner',status:'approved',api_blocked_at:null,terms_version:TERMS_VERSION,website_url:'https://shop.example'},
     calls:[],rpcs:[],updates:[],code:'SHOP',approved:true,cart:null,
   }
-  f.key={id:'key1',partner_id:'partner',mode:'live',partner:f.partner}
+  f.partner.terms_accepted_at='2026-11-01T00:00:00Z'
+  f.key={id:'key1',partner_id:'partner',mode:'live',partner:f.partner,mcp_partner_id:null}
   t.mock.property(process,'env',{...process.env,TCGPLAYTEST_CHECKOUT_ORIGIN:'https://checkout.example',PARTNER_INTERNAL_SECRET:'test-internal-secret-with-32-characters',PARTNER_LIVE_ENABLED:'true',PARTNER_MIN_IMAGE_WIDTH:'744',PARTNER_MIN_IMAGE_HEIGHT:'1040'})
   t.mock.method(globalThis,'fetch',async (path,options)=>{
     f.calls.push({path,options,body:JSON.parse(options.body)})
@@ -99,11 +110,11 @@ test('key creation saves an explicit preference; existing clients omitting it re
 
 test('new API/widget carts snapshot opt-in; retries and customer removal cannot silently change an existing cart',async t=>{
   const f=fixture(t)
-  const body={items:[{image_url:'https://shop.example/front.png',sha256:'a'.repeat(64),back_image_url:'https://shop.example/back.png',back_sha256:'b'.repeat(64),quantity:1}],certification:{client_supplied:true,reproduction_authorized:true,manufacturing_only:true,terms_version:TERMS_VERSION}}
+  const body={items:[{image_url:'https://shop.example/front.png',sha256:'a'.repeat(64),back_image_url:'https://shop.example/back.png',back_sha256:'b'.repeat(64),quantity:1}]}
   const request=(extra={})=>new Request('https://partner.example/v1/carts',{method:'POST',headers:{Authorization:'Bearer tcgp_live_'+ 'a'.repeat(64),'Idempotency-Key':'same'},body:JSON.stringify({...body,...extra})})
-  assert.equal((await carts.POST(request())).status,201);assert.equal(f.cart.affiliate_code,null)
+  assert.equal((await carts.POST(request())).status,202);assert.equal(f.cart.affiliate_code,null)
   f.cart=null;f.partner.checkout_affiliate_code='SHOP'
-  assert.equal((await carts.POST(request())).status,201);assert.equal(f.cart.affiliate_code,'SHOP')
+  assert.equal((await carts.POST(request())).status,202);assert.equal(f.cart.affiliate_code,'SHOP')
   const count=f.rpcs.filter(call=>call.name==='partner_create_cart').length
   f.partner.checkout_affiliate_code=null
   assert.equal((await (await carts.POST(request())).json()).affiliate_code,'SHOP')
@@ -111,6 +122,23 @@ test('new API/widget carts snapshot opt-in; retries and customer removal cannot 
   assert.equal((await carts.POST(request({affiliate_code:'HIJACK'}))).status,400)
 })
 
+test('authenticated channel persists and cannot be replayed or polled by a sibling key',async t=>{
+  const f=fixture(t)
+  const req=()=>new Request('https://partner.example/v1/carts',{method:'POST',headers:{
+    Authorization:'Bearer tcgp_live_'+'a'.repeat(64),'Idempotency-Key':'retry-123'
+  },body:JSON.stringify({items:[{image_url:'https://shop.example/front.png',quantity:1}],customer_payment_only:true,settlement:'hosted'})})
+  f.key.mcp_partner_id=f.key.partner_id
+  const create=await carts.POST(req())
+  assert.equal(create.status,202)
+  assert.equal((await create.json()).pricing_channel,'mcp')
+  const poll=()=>statusRoute.GET(req(),{params:Promise.resolve({id:f.cart.id})})
+  assert.equal((await poll()).status,200)
+  f.key.id='other-key'
+  f.key.mcp_partner_id=null
+  assert.equal((await poll()).status,404)
+  assert.equal((await carts.POST(req())).status,409)
+  assert.equal(f.rpcs.filter(call=>call.name==='partner_create_cart').length,1)
+})
 test('SQL preference migration is repeatable, audited, service-only, and preserves existing data',async()=>{
   const db=new PGlite()
   try {
